@@ -5,52 +5,65 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-    - name: Checkout repository...
-      uses: actions/checkout@v4
-        
-    - name: Setup SSH keys...
-      uses: webfactory/ssh-agent@v0.8.0
-      with:
-        ssh-private-key: |
-          ${{ secrets.SSH }}
+      - name: Setup SSH key for private GTA:SA structures
+        uses: webfactory/ssh-agent@v0.8.0
+        with:
+          ssh-private-key: |
+            ${{ secrets.SSH }}
 
-    - name: Download AndroidModLoader`s mod template...
-      uses: wei/wget@v1
-      with:
-        args: -O ./AML_src.zip https://github.com/RusJJ/AndroidModLoader/archive/refs/heads/main.zip
+      - name: Download AndroidModLoader mod template
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://github.com/RusJJ/AndroidModLoader/archive/refs/heads/main.zip" \
+            --output AML_src.zip
+          unzip -q AML_src.zip
+          mv ./AndroidModLoader-main/mod ./mod
 
-    - name: Install AndroidModLoader`s mod template...
-      run: |
-        unzip ./AML_src.zip
-        mv ./AndroidModLoader-main/mod ./mod
+      - name: Get GTA:SA structures file (private)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 ssh://git@github.com/RusJJ/GTASAAndroid_Structs.git ./structs
+          mv ./structs/* ./
+          test -s ./GTASA_STRUCTS.h
+          test -s ./GTASA_STRUCTS_210.h
 
-    - name: Get SAUtils...
-      uses: wei/wget@v1
-      with:
-        args: -O ./isautils.h https://github.com/AndroidModLoader/SAUtils/raw/main/isautils.h
-          
-    - name: Get GTA:SA structures file (private)...
-      run: |
-        git clone ssh://git@github.com/RusJJ/GTASAAndroid_Structs.git ./structs
-        mv ./structs/* ./
+      - name: Install Android NDK r24
+        uses: nttld/setup-ndk@v1.2.0
+        with:
+          ndk-version: r24
+          local-cache: true
 
-    - name: Install Android NDK (r24)...
-      uses: nttld/setup-ndk@v1.2.0
-      with:
-        ndk-version: r24
-        local-cache: true
+      - name: Build ARM32 and ARM64 libraries
+        run: |
+          set -euo pipefail
+          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk NDK_DEBUG=0 -j2
 
-    - name: Build the code...
-      run: ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk
+      - name: Verify output architectures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s ./libs/armeabi-v7a/libNCOO.so
+          test -s ./libs/arm64-v8a/libNCOO64.so
+          readelf -h ./libs/armeabi-v7a/libNCOO.so | grep -q 'Machine:.*ARM'
+          readelf -h ./libs/arm64-v8a/libNCOO64.so | grep -q 'Machine:.*AArch64'
+          file ./libs/armeabi-v7a/libNCOO.so ./libs/arm64-v8a/libNCOO64.so
 
-    - name: Upload the mod!
-      uses: actions/upload-artifact@v4
-      with:
-        name: compiled-mod.zip
-        path: ./libs
+      - name: Upload compiled libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta-ncoo-android-libs
+          path: ./libs/
+          if-no-files-found: error

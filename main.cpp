@@ -1,225 +1,275 @@
+#include <cstddef>
+#include <cstdint>
+
 #include <mod/amlmod.h>
 #include <mod/logger.h>
 
-#ifdef AML32
-    #include "GTASA_STRUCTS.h"
-#else
-    #include "GTASA_STRUCTS_210.h"
-#endif
+// Public GTA:SA Android 2.10 declarations. The project is pinned in the CI workflow.
+#include "Code/Collision/ColPoint.h"
+#include "Code/Core/Wanted.h"
+#include "Code/Maths/Vector.h"
+#include "Code/Maths/matrix.h"
+#include "Code/Peds/Ped.h"
+#include "Code/Peds/PedIntelligence.h"
+#include "Code/Task/TaskAttack.h"
+#include "Code/Task/TaskJumpFall.h"
+#include "Code/Task/TaskManager.h"
+#include "Code/Task/TaskTypes.h"
 
 MYMOD(net.cowboy69.rusjj.ncoo, GTA NPC Climb Over Obstacles, 1.2, Cowboy69 & RusJJ)
 BEGIN_DEPLIST()
     ADD_DEPENDENCY_VER(net.rusjj.aml, 1.0.2.1)
 END_DEPLIST()
 
-/////////////////////////////////////////////////////////////////////////////
-///////////////////////////////     Saves     ///////////////////////////////
-/////////////////////////////////////////////////////////////////////////////
-uintptr_t pGTASA;
-void* hGTASA;
-
-/////////////////////////////////////////////////////////////////////////////
-///////////////////////////////     Vars      ///////////////////////////////
-/////////////////////////////////////////////////////////////////////////////
-uintptr_t _ZTV17CTaskComplexClimb;
-CEntity* g_pLastTarget;
-
-/////////////////////////////////////////////////////////////////////////////
-///////////////////////////////     Funcs     ///////////////////////////////
-/////////////////////////////////////////////////////////////////////////////
-bool (*ProcessLineOfSight)(CVector const&,CVector const&,CColPoint &,CEntity *&,bool,bool,bool,bool,bool,bool,bool,bool);
-bool (*GetIsLineOfSightClear)(CVector const&,CVector const&,bool,bool,bool,bool,bool,bool,bool);
-void (*SetTask)(CTaskManager*, CTask*, int, bool);
-CWanted* (*FindPlayerWanted)(int);
-CTask* (*Task_newOp)(uintptr_t bytesSize);
-CTask* (*FindTaskByType)(CPedIntelligence*, const int);
-CPed* (*FindPlayerPed)(int);
-
-/////////////////////////////////////////////////////////////////////////////
-///////////////////////////////     Funcs     ///////////////////////////////
-/////////////////////////////////////////////////////////////////////////////
-inline bool CanPedClimbNow(CPed* ped)
+namespace
 {
-    CVector& startPos = ped->GetPosition();
-    CVector& forward = ped->m_matrix->up;
-    
-    bool bUpFrontClear3 = GetIsLineOfSightClear(startPos + CVector(0.0f, 0.0f, 2.0f), startPos + CVector(0.0f, 0.0f, 2.0f) + forward * 0.5f, true, false, false, true, false, true, true);
-    
-    CColPoint colPoint;
-    CEntity* entity;
-    bool bDownFrontObstacle = ProcessLineOfSight(startPos - CVector(0.0f, 0.0f, 0.6f), startPos - CVector(0.0f, 0.0f, 0.6f) + forward * 3.0f, colPoint, entity, 
-                                                 true, false, false, true, false, true, true, true);
+    using ProcessLineOfSightFn = bool (*)(const CVector&, const CVector&, CColPoint&, CEntity*&,
+                                          bool, bool, bool, bool, bool, bool, bool, bool);
+    using GetIsLineOfSightClearFn = bool (*)(const CVector&, const CVector&,
+                                             bool, bool, bool, bool, bool, bool, bool);
+    using SetTaskFn = void (*)(CTaskManager*, CTask*, int, bool);
+    using FindPlayerWantedFn = CWanted* (*)(int);
+    using TaskNewFn = CTask* (*)(std::size_t);
+    using FindPlayerPedFn = CPed* (*)(int);
 
-    if (bDownFrontObstacle && bUpFrontClear3)
+    // CTaskComplexClimb has no data members of its own. This mirrors the verified
+    // CTask -> CTaskComplex -> CTaskComplexJump prefix from the public 2.10 headers.
+    struct ClimbTaskMemory
     {
-        float angle = DotProduct(forward, colPoint.m_vecNormal);
-        if (fabsf(angle) < 0.9f || fabsf(angle) > 1.1f) return false;
-    }
+        std::uintptr_t vtable;
+        void* parentTask;
+        void* subTask;
+        std::int32_t forceClimb;
+        bool usePlayerLaunchForce;
+    };
 
-    bool bCenterFrontClear = GetIsLineOfSightClear(startPos, startPos + forward * 2.0f, true, false, false, true, false, false, true);
-    bool bUpFrontClear = GetIsLineOfSightClear(startPos + CVector(0.0f, 0.0f, 0.5f), startPos + CVector(0.0f, 0.0f, 0.5f) + forward * 3.0f, true, false, false, true, false, false, true);
-    if (bDownFrontObstacle && colPoint.m_vecNormal.z < 0.75f && bCenterFrontClear && bUpFrontClear)
-    {
-        return true;
-    }
-    
-    bool bUpFrontClear2 = GetIsLineOfSightClear(startPos + CVector(0.0f, 0.0f, 1.0f), startPos + CVector(0.0f, 0.0f, 1.0f) + forward * 3.0f, true, false, false, true, false, false, true);
-    bool bAboveClear = GetIsLineOfSightClear(startPos, startPos + CVector(0.0f, 0.0f, 2.0f), true, false, false, true, false, true, true);
-    if ((bCenterFrontClear && bUpFrontClear && bUpFrontClear2) || !bAboveClear)
-    {
-        return false;
-    }
-    
-    return (bUpFrontClear3 && colPoint.m_vecNormal.z < 0.75f);
-}
-inline bool DoesTaskMeetRequirements(CPed* ped, CTask* task)
-{
-    switch(task->GetTaskType())
-    {
-        default: return false;
+    static_assert(offsetof(ClimbTaskMemory, parentTask) == sizeof(void*),
+                  "Unexpected CTask parent pointer offset");
+    static_assert(offsetof(ClimbTaskMemory, subTask) == 2 * sizeof(void*),
+                  "Unexpected CTaskComplex subtask pointer offset");
+    static_assert(offsetof(ClimbTaskMemory, forceClimb) == 3 * sizeof(void*),
+                  "Unexpected CTaskComplexJump force field offset");
+    static_assert(offsetof(ClimbTaskMemory, usePlayerLaunchForce) == 3 * sizeof(void*) + sizeof(std::int32_t),
+                  "Unexpected CTaskComplexJump launch-force field offset");
+    static_assert(sizeof(ClimbTaskMemory) == sizeof(CTaskComplexClimb),
+                  "Climb task memory layout differs from the 2.10 ABI declaration");
 
-        case TASK_COMPLEX_KILL_PED_ON_FOOT:
+    void* g_gameHandle = nullptr;
+    std::uintptr_t g_climbTaskVtable = 0;
+    ProcessLineOfSightFn g_processLineOfSight = nullptr;
+    GetIsLineOfSightClearFn g_getIsLineOfSightClear = nullptr;
+    SetTaskFn g_setTask = nullptr;
+    FindPlayerWantedFn g_findPlayerWanted = nullptr;
+    TaskNewFn g_taskNew = nullptr;
+    FindPlayerPedFn g_findPlayerPed = nullptr;
+    bool g_hookReady = false;
+    CEntity* g_lastTarget = nullptr;
+
+    bool IsPlayerDirectedTaskType(const int taskType)
+    {
+        switch (taskType)
         {
-            CTaskComplexKillPedOnFoot* tt = (CTaskComplexKillPedOnFoot*)task;
-            if(tt->m_pTargetPed != NULL)
-            {
-                g_pLastTarget = tt->m_pTargetPed;
-                break;
-            }
+            case CTaskTypes::TASK_COMPLEX_KILL_PED_ON_FOOT:
+            case CTaskTypes::TASK_COMPLEX_KILL_PED_ON_FOOT_MELEE:
+            case CTaskTypes::TASK_COMPLEX_KILL_PED_ON_FOOT_ARMED:
+            case CTaskTypes::TASK_COMPLEX_DESTROY_CAR:
+            case CTaskTypes::TASK_COMPLEX_DESTROY_CAR_MELEE:
+            case CTaskTypes::TASK_COMPLEX_DESTROY_CAR_ARMED:
+            case CTaskTypes::TASK_KILL_PED_GROUP_ON_FOOT:
+            case CTaskTypes::TASK_SIMPLE_FIGHT:
+            case CTaskTypes::TASK_SIMPLE_USE_GUN:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    bool DoesTaskMeetRequirements(CTask* task)
+    {
+        if (!task)
             return false;
-        }
 
-        case TASK_COMPLEX_KILL_PED_ON_FOOT_MELEE:
-        {
-            CTaskComplexKillPedOnFootMelee* tt = (CTaskComplexKillPedOnFootMelee*)task;
-            if(tt->m_pTargetPed != NULL)
-            {
-                g_pLastTarget = tt->m_pTargetPed;
-                break;
-            }
-            return false;
-        }
+        const int taskType = task->GetTaskType();
 
-        case TASK_COMPLEX_KILL_PED_ON_FOOT_ARMED:
+        // Use accessors exposed by the public 2.10 declarations where they exist.
+        // Other pursuit task variants retain the original player-directed fallback.
+        switch (taskType)
         {
-            CTaskComplexKillPedOnFootArmed* tt = (CTaskComplexKillPedOnFootArmed*)task;
-            if(tt->m_pTargetPed != NULL)
-            {
-                g_pLastTarget = tt->m_pTargetPed;
-                break;
-            }
-            return false;
-        }
+            case CTaskTypes::TASK_COMPLEX_KILL_PED_ON_FOOT:
+                g_lastTarget = static_cast<CTaskComplexKillPedOnFoot*>(task)->GetTargetPed();
+                return g_lastTarget != nullptr;
 
-        case TASK_COMPLEX_DESTROY_CAR:
-        case TASK_COMPLEX_DESTROY_CAR_MELEE:
-        case TASK_COMPLEX_DESTROY_CAR_ARMED:
-        {
-            CTaskComplexDestroyCar* tt = (CTaskComplexDestroyCar*)task;
-            if(tt->m_pTargetVehicle != NULL)
-            {
-                g_pLastTarget = tt->m_pTargetVehicle;
-                break;
-            }
-            return false;
-        }
+            case CTaskTypes::TASK_COMPLEX_DESTROY_CAR:
+                g_lastTarget = static_cast<CTaskComplexDestroyCar*>(task)->GetTargetVehicle();
+                return g_lastTarget != nullptr;
 
-        case TASK_KILL_PED_GROUP_ON_FOOT:
-        {
-            CTaskComplexKillPedGroupOnFoot* tt = (CTaskComplexKillPedGroupOnFoot*)task;
-            if(tt->m_pCurrentPed != NULL)
-            {
-                g_pLastTarget = tt->m_pCurrentPed;
-                break;
-            }
-            return false;
-        }
+            case CTaskTypes::TASK_COMPLEX_DESTROY_CAR_MELEE:
+                g_lastTarget = static_cast<CTaskComplexDestroyCarMelee*>(task)->GetVehicle();
+                return g_lastTarget != nullptr;
 
-        case TASK_SIMPLE_FIGHT:
-        {
-            CTaskSimpleFight* tt = (CTaskSimpleFight*)task;
-            if(tt->m_pTargetEntity != NULL)
-            {
-                g_pLastTarget = tt->m_pTargetEntity;
-                break;
-            }
-            return false;
-        }
+            default:
+                if (!IsPlayerDirectedTaskType(taskType))
+                    return false;
 
-        case TASK_SIMPLE_USE_GUN:
-        {
-            CTaskSimpleUseGun* tt = (CTaskSimpleUseGun*)task;
-            if(tt->m_pTargetEntity != NULL)
-            {
-                g_pLastTarget = tt->m_pTargetEntity;
-                break;
-            }
-            return false;
+                g_lastTarget = g_findPlayerPed ? g_findPlayerPed(-1) : nullptr;
+                return g_lastTarget != nullptr;
         }
     }
-    return true;
-}
-inline void ProcessPedClimbIfNeeded(CPed* ped)
-{
-    if (!ped->m_pIntelligence || ped->IsPlayer() || !ped->IsPedInControl()) return;
-    if (ped->m_bIsStuck || ped->m_PedFlags.bHeadStuckInCollision || ped->m_PedFlags.bInVehicle) return;
 
-    if (ped->m_pIntelligence->m_TaskMgr.GetActiveTaskOfType(TASK_COMPLEX_CLIMB) != NULL)
+    bool CanPedClimbNow(CPed* ped)
     {
-        ped->m_PedFlags.bIsStanding = true;
-        return;
-    }
+        if (!ped || !ped->HasFullTransform())
+            return false;
 
-    g_pLastTarget = FindPlayerPed(-1);
-    if (ped->m_nPedType == PED_TYPE_COP && FindPlayerWanted(0)->m_nWantedLevel > 0)
-    {
-        // Cops should definitely follow us.
-    }
-    else
-    {
-        for (int i = 0; i < TASK_PRIMARY_MAX; ++i)
+        const CVector startPos = ped->GetPosition();
+        const CVector& forward = ped->GetMatrix().GetUp();
+
+        const bool upFrontClear3 = g_getIsLineOfSightClear(
+            startPos + CVector(0.0f, 0.0f, 2.0f),
+            startPos + CVector(0.0f, 0.0f, 2.0f) + forward * 0.5f,
+            true, false, false, true, false, true, true);
+
+        CColPoint colPoint;
+        CEntity* entity = nullptr;
+        const bool downFrontObstacle = g_processLineOfSight(
+            startPos - CVector(0.0f, 0.0f, 0.6f),
+            startPos - CVector(0.0f, 0.0f, 0.6f) + forward * 3.0f,
+            colPoint, entity, true, false, false, true, false, true, true, true);
+
+        const CVector& normal = colPoint.GetNormal();
+        if (downFrontObstacle && upFrontClear3)
         {
-            if (ped->m_pIntelligence->m_TaskMgr.m_aPrimaryTasks[i])
-            {
-                if(DoesTaskMeetRequirements(ped, ped->m_pIntelligence->m_TaskMgr.m_aPrimaryTasks[i]))
-                {
-                    break;
-                }
-            }
-            else if (ped->m_pIntelligence->m_TaskMgr.m_aSecondaryTasks[i])
-            {
-                if(DoesTaskMeetRequirements(ped, ped->m_pIntelligence->m_TaskMgr.m_aSecondaryTasks[i]))
-                {
-                    break;
-                }
-            }
-            if(i == TASK_PRIMARY_MAX-1) return;
+            const float angle = DotProduct(forward, normal);
+            if (angle > 0.9f || angle < -0.9f)
+                return false;
         }
+
+        const bool centerFrontClear = g_getIsLineOfSightClear(
+            startPos, startPos + forward * 2.0f,
+            true, false, false, true, false, false, true);
+
+        const bool upFrontClear = g_getIsLineOfSightClear(
+            startPos + CVector(0.0f, 0.0f, 0.5f),
+            startPos + CVector(0.0f, 0.0f, 0.5f) + forward * 3.0f,
+            true, false, false, true, false, false, true);
+
+        if (downFrontObstacle && normal.z < 0.75f && centerFrontClear && upFrontClear)
+            return true;
+
+        const bool upFrontClear2 = g_getIsLineOfSightClear(
+            startPos + CVector(0.0f, 0.0f, 1.0f),
+            startPos + CVector(0.0f, 0.0f, 1.0f) + forward * 3.0f,
+            true, false, false, true, false, false, true);
+
+        const bool aboveClear = g_getIsLineOfSightClear(
+            startPos, startPos + CVector(0.0f, 0.0f, 2.0f),
+            true, false, false, true, false, true, true);
+
+        if ((centerFrontClear && upFrontClear && upFrontClear2) || !aboveClear)
+            return false;
+
+        return upFrontClear3 && normal.z < 0.75f;
     }
 
-    if(g_pLastTarget)
+    void ProcessPedClimbIfNeeded(CPed* ped)
     {
-        CVector& pos = ped->GetPosition();
-        CVector& tpos = g_pLastTarget->GetPosition();
-        if ((pos.z - tpos.z) > 4.0f || DistanceBetweenPoints(pos, tpos) < 2.0f) return;
-    }
-    if (!CanPedClimbNow(ped)) return;
+        if (!g_hookReady || !ped || !ped->HasFullTransform())
+            return;
 
-    CTaskComplexClimb* climbTask = (CTaskComplexClimb*)Task_newOp(sizeof(CTaskComplexClimb));
-    // Initialisation sentence
-    climbTask->vtable() = _ZTV17CTaskComplexClimb;
-    climbTask->m_pParentTask = NULL;
-    climbTask->m_pSubTask = NULL;
-    climbTask->m_nForceClimb = 1;
-    climbTask->m_bUsePlayerLaunchForce = false;
-    // Initialisation sentence end
-    SetTask(&ped->m_pIntelligence->m_TaskMgr, climbTask, TASK_PRIMARY_EVENT_RESPONSE_TEMP, false);
+        CPedIntelligence* intelligence = ped->GetPedIntelligence();
+        if (!intelligence || ped->IsPlayer() || !ped->IsPedInControl())
+            return;
 
-    if (ped->m_vecMoveSpeed.MagnitudeSqr() < 0.0001f)
-    {
-        ped->m_vecMoveSpeed += CVector(0.0f, 0.0f, 0.08f) + ped->m_matrix->up * 0.1f;
+        if (ped->m_nPedFlags.bHeadStuckInCollision || ped->m_nPedFlags.bInVehicle)
+            return;
+
+        if (intelligence->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_CLIMB))
+        {
+            ped->SetIsStanding(true);
+            return;
+        }
+
+        CPed* player = g_findPlayerPed(-1);
+        bool copIsPursuingPlayer = false;
+
+        if (ped->m_nPedType == PED_TYPE_COP)
+        {
+            CWanted* wanted = g_findPlayerWanted(0);
+            copIsPursuingPlayer = wanted && wanted->m_nWantedLevel > 0;
+        }
+
+        if (copIsPursuingPlayer)
+        {
+            g_lastTarget = player;
+        }
+        else
+        {
+            g_lastTarget = nullptr;
+            CTaskManager* taskManager = intelligence->GetTaskManager();
+            if (!taskManager)
+                return;
+
+            bool foundTargetTask = false;
+
+            // Primary task slots are checked before secondary task slots.
+            for (int i = 0; i < CTaskManager::TASK_PRIORITY_MAX && !foundTargetTask; ++i)
+                foundTargetTask = DoesTaskMeetRequirements(taskManager->GetTask(i));
+
+            for (int i = 0; i < CTaskManager::TASK_SECONDARY_MAX && !foundTargetTask; ++i)
+                foundTargetTask = DoesTaskMeetRequirements(taskManager->GetTaskSecondary(i));
+
+            if (!foundTargetTask)
+                return;
+        }
+
+        if (!g_lastTarget)
+            return;
+
+        const CVector& pedPosition = ped->GetPosition();
+        const CVector& targetPosition = g_lastTarget->GetPosition();
+        const float dx = pedPosition.x - targetPosition.x;
+        const float dy = pedPosition.y - targetPosition.y;
+        const float dz = pedPosition.z - targetPosition.z;
+
+        if (dz > 4.0f || (dx * dx + dy * dy + dz * dz) < 4.0f)
+            return;
+
+        if (!CanPedClimbNow(ped))
+            return;
+
+        CTaskManager* taskManager = intelligence->GetTaskManager();
+        if (!taskManager)
+            return;
+
+        CTask* climbTask = g_taskNew(sizeof(CTaskComplexClimb));
+        if (!climbTask)
+            return;
+
+        ClimbTaskMemory* memory = reinterpret_cast<ClimbTaskMemory*>(climbTask);
+        memory->vtable = g_climbTaskVtable;
+        memory->parentTask = nullptr;
+        memory->subTask = nullptr;
+        memory->forceClimb = 1; // CLIMB_FORCE in GTA:SA 2.10.
+        memory->usePlayerLaunchForce = false;
+
+        g_setTask(taskManager, climbTask, CTaskManager::TASK_PRIORITY_EVENT_RESPONSE_TEMP, false);
+
+        const CVector& moveSpeed = ped->GetMoveSpeed();
+        const float speedSquared = moveSpeed.x * moveSpeed.x +
+                                   moveSpeed.y * moveSpeed.y +
+                                   moveSpeed.z * moveSpeed.z;
+
+        if (speedSquared < 0.0001f)
+        {
+            const CVector& up = ped->GetMatrix().GetUp();
+            const CVector boost = CVector(0.0f, 0.0f, 0.08f) + up * 0.1f;
+            ped->SetMoveSpeed(CVector(moveSpeed.x + boost.x,
+                                      moveSpeed.y + boost.y,
+                                      moveSpeed.z + boost.z));
+        }
+
+        ped->SetIsStanding(false);
     }
-    ped->m_PedFlags.bIsStanding = false;
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -237,22 +287,52 @@ DECL_HOOKv(ProcessPedControl, CPed* ped)
 ON_MOD_PRELOAD()
 {
     logger->SetTag("NCOO");
-    
-    pGTASA = aml->GetLib("libGTASA.so");
-    hGTASA = aml->GetLibHandle("libGTASA.so");
-    
-    // GTA Variables
-    SET_TO(_ZTV17CTaskComplexClimb, aml->GetSym(hGTASA, "_ZTV17CTaskComplexClimb")); _ZTV17CTaskComplexClimb += 2 * sizeof(void*);
 
-    // GTA Functions
-    SET_TO(ProcessLineOfSight,      aml->GetSym(hGTASA, "_ZN6CWorld18ProcessLineOfSightERK7CVectorS2_R9CColPointRP7CEntitybbbbbbbb"));
-    SET_TO(GetIsLineOfSightClear,   aml->GetSym(hGTASA, "_ZN6CWorld21GetIsLineOfSightClearERK7CVectorS2_bbbbbbb"));
-    SET_TO(SetTask,                 aml->GetSym(hGTASA, "_ZN12CTaskManager7SetTaskEP5CTaskib"));
-    SET_TO(FindPlayerWanted,        aml->GetSym(hGTASA, "_Z16FindPlayerWantedi"));
-    SET_TO(Task_newOp,              aml->GetSym(hGTASA, BYBIT("_ZN5CTasknwEj", "_ZN5CTasknwEm")));
-    SET_TO(FindTaskByType,          aml->GetSym(hGTASA, "_ZNK16CPedIntelligence14FindTaskByTypeEi"));
-    SET_TO(FindPlayerPed,           aml->GetSym(hGTASA, "_Z13FindPlayerPedi"));
+    g_gameHandle = aml->GetLibHandle("libGTASA.so");
+    if (!g_gameHandle)
+    {
+        logger->Error("libGTASA.so was not found; NCOO was not activated.");
+        return;
+    }
 
-    // GTA Hooks
-    HOOK(ProcessPedControl,         aml->GetSym(hGTASA, "_ZN4CPed14ProcessControlEv"));
+    g_processLineOfSight = reinterpret_cast<ProcessLineOfSightFn>(
+        aml->GetSym(g_gameHandle, "_ZN6CWorld18ProcessLineOfSightERK7CVectorS2_R9CColPointRP7CEntitybbbbbbbb"));
+
+    g_getIsLineOfSightClear = reinterpret_cast<GetIsLineOfSightClearFn>(
+        aml->GetSym(g_gameHandle, "_ZN6CWorld21GetIsLineOfSightClearERK7CVectorS2_bbbbbbb"));
+
+    g_setTask = reinterpret_cast<SetTaskFn>(
+        aml->GetSym(g_gameHandle, "_ZN12CTaskManager7SetTaskEP5CTaskib"));
+
+    g_findPlayerWanted = reinterpret_cast<FindPlayerWantedFn>(
+        aml->GetSym(g_gameHandle, "_Z16FindPlayerWantedi"));
+
+#if defined(__aarch64__)
+    g_taskNew = reinterpret_cast<TaskNewFn>(
+        aml->GetSym(g_gameHandle, "_ZN5CTasknwEm"));
+#else
+    g_taskNew = reinterpret_cast<TaskNewFn>(
+        aml->GetSym(g_gameHandle, "_ZN5CTasknwEj"));
+#endif
+
+    g_findPlayerPed = reinterpret_cast<FindPlayerPedFn>(
+        aml->GetSym(g_gameHandle, "_Z13FindPlayerPedi"));
+
+    const std::uintptr_t climbVtable = aml->GetSym(g_gameHandle, "_ZTV17CTaskComplexClimb");
+    if (climbVtable)
+        g_climbTaskVtable = climbVtable + 2 * sizeof(void*);
+
+    const std::uintptr_t processPedControl = aml->GetSym(
+        g_gameHandle, "_ZN4CPed14ProcessControlEv");
+
+    if (!g_processLineOfSight || !g_getIsLineOfSightClear || !g_setTask ||
+        !g_findPlayerWanted || !g_taskNew || !g_findPlayerPed ||
+        !g_climbTaskVtable || !processPedControl)
+    {
+        logger->Error("Required GTA:SA 2.10 symbols are missing; NCOO hook was not installed.");
+        return;
+    }
+
+    g_hookReady = true;
+    HOOK(ProcessPedControl, processPedControl);
 }

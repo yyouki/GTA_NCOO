@@ -17,12 +17,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup SSH key for private GTA:SA structures
-        uses: webfactory/ssh-agent@v0.8.0
-        with:
-          ssh-private-key: |
-            ${{ secrets.SSH }}
-
       - name: Download AndroidModLoader mod template
         run: |
           set -euo pipefail
@@ -32,13 +26,21 @@ jobs:
           unzip -q AML_src.zip
           mv ./AndroidModLoader-main/mod ./mod
 
-      - name: Get GTA:SA structures file (private)
+      - name: Fetch public GTA:SA 2.10 ABI declarations
+        env:
+          ABI_REFERENCE_COMMIT: 3522df1564fa94741cebb7b71bcb704e87d20e52
         run: |
           set -euo pipefail
-          git clone --depth 1 ssh://git@github.com/RusJJ/GTASAAndroid_Structs.git ./structs
-          mv ./structs/* ./
-          test -s ./GTASA_STRUCTS.h
-          test -s ./GTASA_STRUCTS_210.h
+          git init ./gtasa-android-matching
+          git -C ./gtasa-android-matching remote add origin \
+            https://github.com/Almamu/gtasa-android-matching.git
+          git -C ./gtasa-android-matching fetch --depth 1 origin "$ABI_REFERENCE_COMMIT"
+          git -C ./gtasa-android-matching checkout --detach FETCH_HEAD
+          test -s ./gtasa-android-matching/src/Code/Peds/Ped.h
+          test -s ./gtasa-android-matching/src/Code/Peds/PedIntelligence.h
+          test -s ./gtasa-android-matching/src/Code/Task/TaskAttack.h
+          test -s ./gtasa-android-matching/src/Code/Task/TaskJumpFall.h
+          test -s ./gtasa-android-matching/LICENSE
 
       - name: Install Android NDK r24
         uses: nttld/setup-ndk@v1.2.0
@@ -51,17 +53,33 @@ jobs:
           set -euo pipefail
           ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk NDK_DEBUG=0 -j2
 
-      - name: Verify output architectures
+      - name: Verify output architectures and ABI strings
         shell: bash
         run: |
           set -euo pipefail
           test -s ./libs/armeabi-v7a/libNCOO.so
           test -s ./libs/arm64-v8a/libNCOO64.so
+
+          readelf -h ./libs/armeabi-v7a/libNCOO.so | grep -q 'Class:.*ELF32'
           readelf -h ./libs/armeabi-v7a/libNCOO.so | grep -q 'Machine:.*ARM'
+          readelf -h ./libs/arm64-v8a/libNCOO64.so | grep -q 'Class:.*ELF64'
           readelf -h ./libs/arm64-v8a/libNCOO64.so | grep -q 'Machine:.*AArch64'
+
+          for symbol in \
+            '_ZTV17CTaskComplexClimb' \
+            '_ZN6CWorld18ProcessLineOfSightERK7CVectorS2_R9CColPointRP7CEntitybbbbbbbb' \
+            '_ZN6CWorld21GetIsLineOfSightClearERK7CVectorS2_bbbbbbb' \
+            '_ZN12CTaskManager7SetTaskEP5CTaskib' \
+            '_Z16FindPlayerWantedi' \
+            '_Z13FindPlayerPedi' \
+            '_ZN4CPed14ProcessControlEv'; do
+            strings ./libs/arm64-v8a/libNCOO64.so | grep -Fq "$symbol"
+          done
+
+          cp ./gtasa-android-matching/LICENSE ./libs/GTASA_ANDROID_MATCHING_GPL-3.0.txt
           file ./libs/armeabi-v7a/libNCOO.so ./libs/arm64-v8a/libNCOO64.so
 
-      - name: Upload compiled libraries
+      - name: Upload compiled libraries and third-party license
         uses: actions/upload-artifact@v4
         with:
           name: gta-ncoo-android-libs

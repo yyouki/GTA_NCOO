@@ -32,6 +32,7 @@ namespace
     using FindPlayerWantedFn = CWanted* (*)(int);
     using TaskNewFn = CTask* (*)(std::size_t);
     using FindPlayerPedFn = CPed* (*)(int);
+    using IsPedInControlFn = bool (*)(CPed*);
 
     // CTaskComplexClimb has no data members of its own. This mirrors the verified
     // CTask -> CTaskComplex -> CTaskComplexJump prefix from the public 2.10 headers.
@@ -63,6 +64,7 @@ namespace
     FindPlayerWantedFn g_findPlayerWanted = nullptr;
     TaskNewFn g_taskNew = nullptr;
     FindPlayerPedFn g_findPlayerPed = nullptr;
+    IsPedInControlFn g_isPedInControl = nullptr;
     bool g_hookReady = false;
     CEntity* g_lastTarget = nullptr;
 
@@ -127,16 +129,51 @@ namespace
                 return g_lastTarget != nullptr;
 
             case CTaskTypes::TASK_SIMPLE_FIGHT:
-                g_lastTarget = static_cast<CTaskSimpleFight*>(task)->GetTargetEntity();
+                g_lastTarget = static_cast<CTaskSimpleFight*>(task)->GetTargetEntityForNCOO();
                 return g_lastTarget != nullptr;
 
             case CTaskTypes::TASK_SIMPLE_USE_GUN:
-                g_lastTarget = static_cast<CTaskSimpleUseGun*>(task)->GetTargetEntity();
+                g_lastTarget = static_cast<CTaskSimpleUseGun*>(task)->GetTargetEntityForNCOO();
                 return g_lastTarget != nullptr;
 
             default:
                 return false;
         }
+    }
+
+    bool TaskTreeContainsType(CTask* task, const int taskType)
+    {
+        // Walk the active task and its subtask chain using the class's virtual interface.
+        for (CTask* current = task; current; current = current->GetSubTask())
+        {
+            if (current->GetTaskType() == taskType)
+                return true;
+        }
+        return false;
+    }
+
+    bool PedHasTaskType(CPedIntelligence* intelligence, const int taskType)
+    {
+        if (!intelligence)
+            return false;
+
+        CTaskManager* taskManager = intelligence->GetTaskManager();
+        if (!taskManager)
+            return false;
+
+        for (int i = 0; i < CTaskManager::TASK_PRIORITY_MAX; ++i)
+        {
+            if (TaskTreeContainsType(taskManager->GetTask(i), taskType))
+                return true;
+        }
+
+        for (int i = 0; i < CTaskManager::TASK_SECONDARY_MAX; ++i)
+        {
+            if (TaskTreeContainsType(taskManager->GetTaskSecondaryAt(i), taskType))
+                return true;
+        }
+
+        return false;
     }
 
     bool CanPedClimbNow(CPed* ped)
@@ -201,14 +238,16 @@ namespace
             return;
 
         CPedIntelligence* intelligence = ped->GetPedIntelligence();
-        if (!intelligence || ped->IsPlayer() || !ped->IsPedInControl())
+        const int pedType = ped->GetPedType();
+        if (!intelligence || pedType == PEDTYPE_PLAYER1 || pedType == PEDTYPE_PLAYER2 ||
+            !g_isPedInControl || !g_isPedInControl(ped))
             return;
 
         if (ped->m_nFlags.bIsStuck || ped->m_nPedFlags.bHeadStuckInCollision ||
             ped->m_nPedFlags.bInVehicle)
             return;
 
-        if (intelligence->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_CLIMB))
+        if (PedHasTaskType(intelligence, CTaskTypes::TASK_COMPLEX_CLIMB))
         {
             ped->SetIsStanding(true);
             return;
@@ -252,7 +291,7 @@ namespace
                 }
                 else if (i < CTaskManager::TASK_SECONDARY_MAX)
                 {
-                    foundTargetTask = DoesTaskMeetRequirements(taskManager->GetTaskSecondary(i));
+                    foundTargetTask = DoesTaskMeetRequirements(taskManager->GetTaskSecondaryAt(i));
                 }
             }
 
@@ -356,6 +395,9 @@ ON_MOD_PRELOAD()
     g_findPlayerPed = reinterpret_cast<FindPlayerPedFn>(
         aml->GetSym(g_gameHandle, "_Z13FindPlayerPedi"));
 
+    g_isPedInControl = reinterpret_cast<IsPedInControlFn>(
+        aml->GetSym(g_gameHandle, "_ZN4CPed14IsPedInControlEv"));
+
     const std::uintptr_t climbVtable = aml->GetSym(g_gameHandle, "_ZTV17CTaskComplexClimb");
     if (climbVtable)
         g_climbTaskVtable = climbVtable + 2 * sizeof(void*);
@@ -364,7 +406,7 @@ ON_MOD_PRELOAD()
         g_gameHandle, "_ZN4CPed14ProcessControlEv");
 
     if (!g_processLineOfSight || !g_getIsLineOfSightClear || !g_setTask ||
-        !g_findPlayerWanted || !g_taskNew || !g_findPlayerPed ||
+        !g_findPlayerWanted || !g_taskNew || !g_findPlayerPed || !g_isPedInControl ||
         !g_climbTaskVtable || !processPedControl)
     {
         logger->Error("Required GTA:SA 2.10 symbols are missing; NCOO hook was not installed.");

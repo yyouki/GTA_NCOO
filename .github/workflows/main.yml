@@ -41,7 +41,9 @@ jobs:
           test -s ./gtasa-android-matching/src/Code/Task/TaskAttack.h
           test -s ./gtasa-android-matching/src/Code/Task/TaskJumpFall.h
           test -s ./gtasa-android-matching/LICENSE
-          python3 ./scripts/patch_abi_headers.py ./gtasa-android-matching/src/Code/Task/TaskAttack.h
+          python3 ./scripts/patch_abi_headers.py \
+            ./gtasa-android-matching/src/Code/Task/TaskAttack.h \
+            ./gtasa-android-matching/src/Code/Task/TaskManager.h
 
       - name: Install Android NDK r24
         uses: nttld/setup-ndk@v1.2.0

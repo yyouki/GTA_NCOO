@@ -68,25 +68,6 @@ namespace
     bool g_hookReady = false;
     CEntity* g_lastTarget = nullptr;
 
-    bool IsPlayerDirectedTaskType(const int taskType)
-    {
-        switch (taskType)
-        {
-            case CTaskTypes::TASK_COMPLEX_KILL_PED_ON_FOOT:
-            case CTaskTypes::TASK_COMPLEX_KILL_PED_ON_FOOT_MELEE:
-            case CTaskTypes::TASK_COMPLEX_KILL_PED_ON_FOOT_ARMED:
-            case CTaskTypes::TASK_COMPLEX_DESTROY_CAR:
-            case CTaskTypes::TASK_COMPLEX_DESTROY_CAR_MELEE:
-            case CTaskTypes::TASK_COMPLEX_DESTROY_CAR_ARMED:
-            case CTaskTypes::TASK_KILL_PED_GROUP_ON_FOOT:
-            case CTaskTypes::TASK_SIMPLE_FIGHT:
-            case CTaskTypes::TASK_SIMPLE_USE_GUN:
-                return true;
-            default:
-                return false;
-        }
-    }
-
     bool DoesTaskMeetRequirements(CTask* task)
     {
         if (!task)
@@ -201,7 +182,7 @@ namespace
         if (downFrontObstacle && upFrontClear3)
         {
             const float angle = DotProduct(forward, normal);
-            if (angle > 0.9f || angle < -0.9f)
+            if ((angle > -0.9f && angle < 0.9f) || angle > 1.1f || angle < -1.1f)
                 return false;
         }
 

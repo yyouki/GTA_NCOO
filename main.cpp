@@ -136,7 +136,8 @@ namespace
             startPos - CVector(0.0f, 0.0f, 0.6f) + forward * 3.0f,
             colPoint, entity, true, false, false, true, false, true, true, true);
 
-        const CVector& normal = colPoint.GetNormal();
+        // ProcessLineOfSight does not guarantee a hit normal when it returns false.
+        const CVector normal = downFrontObstacle ? colPoint.GetNormal() : CVector(0.0f, 0.0f, 1.0f);
         if (downFrontObstacle && upFrontClear3)
         {
             const float angle = DotProduct(forward, normal);

@@ -15,6 +15,7 @@
 #include "Code/Task/TaskJumpFall.h"
 #include "Code/Task/TaskManager.h"
 #include "Code/Task/TaskTypes.h"
+#include "Code/Vehicles/Vehicle.h"
 
 MYMOD(net.cowboy69.rusjj.ncoo, GTA NPC Climb Over Obstacles, 1.2, Cowboy69 & RusJJ)
 BEGIN_DEPLIST()
@@ -193,7 +194,7 @@ namespace
         CPed* player = g_findPlayerPed(-1);
         bool copIsPursuingPlayer = false;
 
-        if (ped->m_nPedType == PED_TYPE_COP)
+        if (ped->m_nPedType == PEDTYPE_COP)
         {
             CWanted* wanted = g_findPlayerWanted(0);
             copIsPursuingPlayer = wanted && wanted->m_nWantedLevel > 0;

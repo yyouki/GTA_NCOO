@@ -11,7 +11,7 @@ def patch_in_class(source: str, class_name: str, anchor: str, addition: str) -> 
     if start < 0:
         raise RuntimeError(f"Class not found: {class_name}")
 
-    end = source.find("\\n};", start)
+    end = source.find("\n};", start)
     if end < 0:
         raise RuntimeError(f"Class terminator not found: {class_name}")
 
@@ -36,33 +36,33 @@ def main() -> None:
     attack_changes = [
         (
             "CTaskComplexKillPedOnFootMelee",
-            "    void SetShotFiredByPlayerFlag(bool bValue) { m_bShotFiredByPlayerFlag = bValue; }\\n",
-            "    CPed *GetTargetPed() const { return m_pTargetPed; }\\n",
+            "    void SetShotFiredByPlayerFlag(bool bValue) { m_bShotFiredByPlayerFlag = bValue; }\n",
+            "    CPed *GetTargetPed() const { return m_pTargetPed; }\n",
         ),
         (
             "CTaskComplexKillPedOnFootArmed",
-            "    bool LineOfSightClearForAttack(CPed *pPed);\\n",
-            "    CPed *GetTargetPed() const { return m_pTargetPed; }\\n",
+            "    bool LineOfSightClearForAttack(CPed *pPed);\n",
+            "    CPed *GetTargetPed() const { return m_pTargetPed; }\n",
         ),
         (
             "CTaskComplexDestroyCarArmed",
-            "    void CalculateSearchPositionAndRanges(CPed *pPed);\\n",
-            "    CVehicle *GetTargetVehicle() const { return m_pTargetVehicle; }\\n",
+            "    void CalculateSearchPositionAndRanges(CPed *pPed);\n",
+            "    CVehicle *GetTargetVehicle() const { return m_pTargetVehicle; }\n",
         ),
         (
             "CTaskComplexKillPedGroupOnFoot",
-            "    virtual CTask *ControlSubTask(CPed *pPed);  // vtable 12\\n",
-            "    CPed *GetCurrentPed() const { return m_pCurrentPed; }\\n",
+            "    virtual CTask *ControlSubTask(CPed *pPed);  // vtable 12\n",
+            "    CPed *GetCurrentPed() const { return m_pCurrentPed; }\n",
         ),
         (
             "CTaskSimpleFight",
-            "    CEntity *GetTargetEntity() const;\\n",
-            "    CEntity *GetTargetEntityForNCOO() const { return m_pTargetEntity; }\\n",
+            "    CEntity *GetTargetEntity() const;\n",
+            "    CEntity *GetTargetEntityForNCOO() const { return m_pTargetEntity; }\n",
         ),
         (
             "CTaskSimpleUseGun",
-            "    CEntity *GetTargetEntity() const;\\n",
-            "    CEntity *GetTargetEntityForNCOO() const { return m_pTargetEntity; }\\n",
+            "    CEntity *GetTargetEntity() const;\n",
+            "    CEntity *GetTargetEntityForNCOO() const { return m_pTargetEntity; }\n",
         ),
     ]
 
@@ -73,20 +73,21 @@ def main() -> None:
 
     manager_path = Path(sys.argv[2])
     manager = manager_path.read_text(encoding="utf-8")
-    marker = "class CTaskManager\\n{"
+    marker = "class CTaskManager\n{"
     start = manager.find(marker)
     if start < 0:
         raise RuntimeError("CTaskManager class definition not found")
-    end = manager.find("\\n};", start)
+
+    end = manager.find("\n};", start)
     if end < 0:
         raise RuntimeError("CTaskManager class terminator not found")
-    block = manager[start : end + 3]
 
-    anchor = "    CTask *GetTask(const int iTaskPriority) const { return m_tasks[iTaskPriority]; }\\n"
+    block = manager[start : end + 3]
+    anchor = "    CTask *GetTask(const int iTaskPriority) const { return m_tasks[iTaskPriority]; }\n"
     if block.count(anchor) != 1:
         raise RuntimeError("CTaskManager::GetTask anchor not unique")
 
-    addition = "    CTask *GetTaskSecondaryAt(const int iType) const { return m_tasksSecondary[iType]; }\\n"
+    addition = "    CTask *GetTaskSecondaryAt(const int iType) const { return m_tasksSecondary[iType]; }\n"
     block = block.replace(anchor, anchor + addition, 1)
     manager = manager[:start] + block + manager[end + 3 :]
     manager_path.write_text(manager, encoding="utf-8")

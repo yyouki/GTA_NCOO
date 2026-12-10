@@ -17,7 +17,8 @@ The build keeps both ABIs. ARM64 is compiled against the public GTA:SA Android 2
 - Compile-time assertions check the expected `CTaskComplexClimb` allocation layout for the selected ABI.
 - Runtime symbol lookups are checked before the `CPed::ProcessControl` hook is installed.
 - Missing game symbols prevent hook installation instead of leaving partially initialized function pointers.
-- Task target access uses public accessors where available; task variants without a public target accessor use the existing player-directed fallback rather than reading private fields by guessed offsets.
+- Task target access uses public accessors, including layout-neutral accessors added by `scripts/patch_abi_headers.py` to the pinned reference declarations. No task target is obtained by guessing a private field offset.
+- NPC stuck-state checks and primary/secondary task priority follow the original mod's logic.
 
 The intended runtime target is GTA:SA Android 2.10 with a matching 32-bit or 64-bit AndroidModLoader installation. Successful compilation and ELF verification do not by themselves prove in-game behavior; test the appropriate binary in the actual game process.
 

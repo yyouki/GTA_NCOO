@@ -92,28 +92,50 @@ namespace
 
         const int taskType = task->GetTaskType();
 
-        // Use accessors exposed by the public 2.10 declarations where they exist.
-        // Other pursuit task variants retain the original player-directed fallback.
+        // Read each target through a declaration-backed accessor, never a guessed byte offset.
         switch (taskType)
         {
             case CTaskTypes::TASK_COMPLEX_KILL_PED_ON_FOOT:
                 g_lastTarget = static_cast<CTaskComplexKillPedOnFoot*>(task)->GetTargetPed();
                 return g_lastTarget != nullptr;
 
+            case CTaskTypes::TASK_COMPLEX_KILL_PED_ON_FOOT_MELEE:
+                g_lastTarget = static_cast<CTaskComplexKillPedOnFootMelee*>(task)->GetTargetPed();
+                return g_lastTarget != nullptr;
+
+            case CTaskTypes::TASK_COMPLEX_KILL_PED_ON_FOOT_ARMED:
+                g_lastTarget = static_cast<CTaskComplexKillPedOnFootArmed*>(task)->GetTargetPed();
+                return g_lastTarget != nullptr;
+
             case CTaskTypes::TASK_COMPLEX_DESTROY_CAR:
-                g_lastTarget = static_cast<CTaskComplexDestroyCar*>(task)->GetTargetVehicle();
+                g_lastTarget = static_cast<CEntity*>(
+                    static_cast<CTaskComplexDestroyCar*>(task)->GetTargetVehicle());
                 return g_lastTarget != nullptr;
 
             case CTaskTypes::TASK_COMPLEX_DESTROY_CAR_MELEE:
-                g_lastTarget = static_cast<CTaskComplexDestroyCarMelee*>(task)->GetVehicle();
+                g_lastTarget = static_cast<CEntity*>(
+                    static_cast<CTaskComplexDestroyCarMelee*>(task)->GetVehicle());
+                return g_lastTarget != nullptr;
+
+            case CTaskTypes::TASK_COMPLEX_DESTROY_CAR_ARMED:
+                g_lastTarget = static_cast<CEntity*>(
+                    static_cast<CTaskComplexDestroyCarArmed*>(task)->GetTargetVehicle());
+                return g_lastTarget != nullptr;
+
+            case CTaskTypes::TASK_KILL_PED_GROUP_ON_FOOT:
+                g_lastTarget = static_cast<CTaskComplexKillPedGroupOnFoot*>(task)->GetCurrentPed();
+                return g_lastTarget != nullptr;
+
+            case CTaskTypes::TASK_SIMPLE_FIGHT:
+                g_lastTarget = static_cast<CTaskSimpleFight*>(task)->GetTargetEntity();
+                return g_lastTarget != nullptr;
+
+            case CTaskTypes::TASK_SIMPLE_USE_GUN:
+                g_lastTarget = static_cast<CTaskSimpleUseGun*>(task)->GetTargetEntity();
                 return g_lastTarget != nullptr;
 
             default:
-                if (!IsPlayerDirectedTaskType(taskType))
-                    return false;
-
-                g_lastTarget = g_findPlayerPed ? g_findPlayerPed(-1) : nullptr;
-                return g_lastTarget != nullptr;
+                return false;
         }
     }
 
@@ -182,7 +204,8 @@ namespace
         if (!intelligence || ped->IsPlayer() || !ped->IsPedInControl())
             return;
 
-        if (ped->m_nPedFlags.bHeadStuckInCollision || ped->m_nPedFlags.bInVehicle)
+        if (ped->m_nFlags.bIsStuck || ped->m_nPedFlags.bHeadStuckInCollision ||
+            ped->m_nPedFlags.bInVehicle)
             return;
 
         if (intelligence->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_CLIMB))
@@ -212,13 +235,26 @@ namespace
                 return;
 
             bool foundTargetTask = false;
+            const int slotCount = CTaskManager::TASK_PRIORITY_MAX > CTaskManager::TASK_SECONDARY_MAX
+                ? CTaskManager::TASK_PRIORITY_MAX
+                : CTaskManager::TASK_SECONDARY_MAX;
 
-            // Primary task slots are checked before secondary task slots.
-            for (int i = 0; i < CTaskManager::TASK_PRIORITY_MAX && !foundTargetTask; ++i)
-                foundTargetTask = DoesTaskMeetRequirements(taskManager->GetTask(i));
+            // Preserve primary-before-secondary priority for each corresponding slot.
+            for (int i = 0; i < slotCount && !foundTargetTask; ++i)
+            {
+                CTask* primaryTask = i < CTaskManager::TASK_PRIORITY_MAX
+                    ? taskManager->GetTask(i)
+                    : nullptr;
 
-            for (int i = 0; i < CTaskManager::TASK_SECONDARY_MAX && !foundTargetTask; ++i)
-                foundTargetTask = DoesTaskMeetRequirements(taskManager->GetTaskSecondary(i));
+                if (primaryTask)
+                {
+                    foundTargetTask = DoesTaskMeetRequirements(primaryTask);
+                }
+                else if (i < CTaskManager::TASK_SECONDARY_MAX)
+                {
+                    foundTargetTask = DoesTaskMeetRequirements(taskManager->GetTaskSecondary(i));
+                }
+            }
 
             if (!foundTargetTask)
                 return;
